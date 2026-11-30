@@ -2,22 +2,29 @@
 
 SCRIPTNAME="$0"
 
+CMANAGER=podman
+
+IMAGENAME=ambit
+
 # Save the location of the of the script - it is where the Dockerfile
 # resides.
 SCRIPTDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-CMANAGER=podman
-
-IMAGENAME=ambit
+# Agent state/config is kept here, in a subdirectory per set of
+# project directories.
+STATEROOT="$HOME/.ambit"
 
 ambit_usage () {
     cat <<EOF
 Usage: $SCRIPTNAME [OPTION]... [PROJECT]...
 
-Run Claude Code inside a container where it can only access the given project
-directories. The container image with Claude Code and additional tooling will
-be built automatically if it does not exist yet. Review, testing and source
-control are assumed to happen outside of the container.
+Run Claude Code inside a container where it can only access the given
+project directories. The container image with Claude Code and
+additional tooling will be built automatically if it does not exist
+yet. Review, testing and source control are assumed to happen outside
+of the container. The state of Claude Code (login, settings, sessions)
+is kept in $STATEROOT/ID, with a separate ID for each set of project
+directories.
 
 Options:
 
@@ -46,28 +53,35 @@ ambit_build () {
 }
 
 ambit_run () {
-    # Build the image if it does not exist.
-    $CMANAGER images -q $IMAGENAME | grep -q . || ambit_build
-    # Ensure the state/config directory exists.
-    mkdir -p .claude
-    # Build volume mounts and container name from all provided paths.
+    # Build volume mounts from all provided paths.
     local volumes=""
+    local host_paths=()
     for path in "$@"; do
         local host_path
         if ! host_path="$(realpath "$path" 2>/dev/null)" || [ ! -d "$host_path" ]; then
             echo "$SCRIPTNAME: not an existing directory: $path" >&2
             exit 1
         fi
+        host_paths+=("$host_path")
         local container_path="$(basename "$host_path")"
         volumes="$volumes -v $host_path:/workspace/$container_path"
     done
-    # Make a distinct container ID.
-    local container_id="$(echo -n "$@" | sha256sum | cut -c1-8)"
+    # Identify the set of project directories. The same set of
+    # directories gives the same ID. The ID names both the container
+    # and its state directory.
+    local container_id="$(printf '%s\0' "${host_paths[@]}" | sort -zu | sha256sum | cut -c1-12)"
+    # Ensure the state/config directory exists.
+    local state_dir="$STATEROOT/$container_id"
+    mkdir -p "$state_dir/claude" || exit 1
+    # Record which directories the state belongs to.
+    printf '%s\n' "${host_paths[@]}" | sort -u > "$state_dir/projects"
+    # Build the image if it does not exist.
+    $CMANAGER images -q $IMAGENAME | grep -q . || ambit_build
     # Start the container with all project directories mounted into
     # `/workdir`.
     $CMANAGER run -it --rm \
            $volumes \
-           -v "$(pwd)/.claude":/root/.claude \
+           -v "$state_dir/claude":/root/.claude \
            -e CLAUDE_CONFIG_DIR=/root/.claude \
            --name "ambit-$container_id" \
            $IMAGENAME \

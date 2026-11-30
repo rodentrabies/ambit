@@ -32,8 +32,17 @@ just map that directory into the container as another project:
 
 and use the tools in the container as `/workspace/tooldir/tool1`, etc.
 
-The agent config/state directory (`.claude`) will be automatically
-created at the location from which `ambit` is executed.
+The agent config/state is kept in `~/.ambit/<id>/claude` (mapped to
+`~/.claude` inside the container), where `<id>` is derived from the
+set of project directories: running `ambit` on the same directories
+(in any order, from any location) picks up the same login, settings
+and sessions, while a different set of directories starts afresh. The
+directories each `<id>` belongs to are listed in
+`~/.ambit/<id>/projects`.
+
+Since the container is named after the same `<id>`, only one session
+at a time can run on a given set of directories, so the state is
+never shared between running sessions.
 
 The container image is built automatically the first time it is
 needed. To pick up the most recent packages or a change in the
