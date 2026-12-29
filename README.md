@@ -7,61 +7,42 @@
 A small tool for running an agent in a container with a narrow view of
 your project, delimited by a filesystem subtree.
 
-To run, give it the paths of the subtrees you want the agent to see:
+To run, give it the project to work on, followed by any additional
+directories you want the agent to see (other projects, tools, etc.):
 
-    $ ambit path/to/project1 path/to/project2 ...
+    $ ambit path/to/project path/to/additional1 path/to/additional2 ...
 
 Next, just follow the agent CLI instructions on how to authenticate
-and start working.
+and start working. Without arguments, `ambit` starts in an empty
+working directory.
 
-If you want to start with an empty working directory, just run
+The agent is launched in the first directory and does not see anything
+outside of the given ones. Each directory has the same path inside the
+container as on the host, and is also linked as `~/workspace/<name>`
+for easy navigation. If the name is already taken, the link is named
+`<name>-1`, `<name>-2`, etc.
 
-    $ ambit
+Options can go anywhere on the command line:
 
-The tool works via mapped directories. The given subtree
-`path/to/<name>` is mapped to `/workspace/<name>` inside the container
-and the agent does not see anything outside of the mapped subtrees. In
-the example above, the directory `path/to/project1` will be located at
-`/workspace/project1` inside the container, and `path/to/project2` -
-at `/workspace/project2`.
+- `-r`/`--rebuild` - rebuild the container image before running, to
+  pick up the most recent packages or a change in the `Containerfile`.
+  The image is built automatically the first time it is needed.
 
-If you want a directory with certain tools be available to the agent,
-just map that directory into the container as another project:
+- `-s`/`--shell` - start a shell in the container instead of the
+  agent, for example to inspect the environment.
 
-    $ ambit path/to/project1 path/to/tooldir
+- `-h`/`--help` - show the help message and ignore everything else.
 
-and use the tools in the container as `/workspace/tooldir/tool1`, etc.
+The agent config/state is kept in `~/.ambit/claude` on the host,
+separately from the host's own `~/.claude`. It is shared by all
+sessions, so you only need to log in once, and can run several
+sessions at the same time, even on the same project.
 
-The agent config/state is kept in `~/.ambit/<id>/claude` (mapped to
-`~/.claude` inside the container), where `<id>` is derived from the
-set of project directories: running `ambit` on the same directories
-(in any order, from any location) picks up the same login, settings
-and sessions, while a different set of directories starts afresh. The
-directories each `<id>` belongs to are listed in
-`~/.ambit/<id>/projects`.
+Memories and sessions are stored per project, based on the path of the
+first directory. For example, for `/home/me/project` they are in:
 
-Since the container is named after the same `<id>`, only one session
-at a time can run on a given set of directories, so the state is
-never shared between running sessions.
+    ~/.ambit/claude/projects/-home-me-project/
 
-The container image is built automatically the first time it is
-needed. To pick up the most recent packages or a change in the
-`Containerfile`, force a rebuild before running:
-
-    $ ambit --rebuild path/to/project1
-
-To get a shell inside the container instead of starting the agent,
-for example to inspect or set up the environment, use the
-`-s`/`--shell` option:
-
-    $ ambit --shell path/to/project1
-
-Arguments starting with `-` or `--` are treated as options, everything
-else - as project directories. The order of the arguments does not
-matter, so you can add the `-r`/`--rebuild` flag at the last moment
-after typing all your projects on the command line:
-
-    $ ambit path/to/project1 ... path/to/projectN -r
-
-Because of that, if the command line contains the `-h`/`--help` flag,
-everything else is ignored and the help message is displayed.
+Note that because the state is shared, an agent working on one project
+can read the sessions and memories of the others, and change the
+settings they use.

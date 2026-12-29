@@ -20,6 +20,6 @@ ENV PATH="/root/.local/bin:${PATH}"
 
 ENV DISABLE_AUTOUPDATER=1
 
-WORKDIR /workspace
+WORKDIR /root/workspace
 
 CMD ["claude"]
