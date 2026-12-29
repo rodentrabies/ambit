@@ -10,21 +10,25 @@ IMAGENAME=ambit
 # resides.
 SCRIPTDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Agent state/config is kept here, in a subdirectory per set of
-# project directories.
-STATEROOT="$HOME/.ambit"
+# Agent state/config is kept here, shared by all sessions. Claude Code
+# itself separates it by project, based on the project path.
+STATEDIR="$HOME/.ambit/claude"
 
 ambit_usage () {
     cat <<EOF
-Usage: $SCRIPTNAME [OPTION]... [PROJECT]...
+Usage: $SCRIPTNAME [OPTION]... [PROJECT [ADDITIONAL_PROJECT]...]
 
 Run Claude Code inside a container where it can only access the given
 project directories. The container image with Claude Code and
 additional tooling will be built automatically if it does not exist
 yet. Review, testing and source control are assumed to happen outside
 of the container. The state of Claude Code (login, settings, sessions)
-is kept in $STATEROOT/ID, with a separate ID for each set of project
-directories.
+is kept in $STATEDIR and shared by all sessions.
+
+Claude Code is launched in PROJECT and uses the memories and sessions
+stored for it in $STATEDIR/projects. Additional
+projects are only made accessible. All of them are mounted at the same
+paths as on the host and linked into /root/workspace.
 
 Options:
 
@@ -37,7 +41,7 @@ Options:
 
 Examples:
 
-    $SCRIPTNAME /path/to/project1 /path/to/project2
+    $SCRIPTNAME /path/to/project /path/to/additional/project
 
     $SCRIPTNAME --rebuild /path/to/project
 
@@ -53,39 +57,61 @@ ambit_build () {
 }
 
 ambit_run () {
-    # Build volume mounts from all provided paths.
-    local volumes=""
+    # Build volume mounts from all provided paths. Projects keep their
+    # host paths, since Claude Code derives the location of memories
+    # and sessions from the path.
+    local volumes=()
     local host_paths=()
+    local path host_path
     for path in "$@"; do
-        local host_path
         if ! host_path="$(realpath "$path" 2>/dev/null)" || [ ! -d "$host_path" ]; then
             echo "$SCRIPTNAME: not an existing directory: $path" >&2
             exit 1
         fi
         host_paths+=("$host_path")
-        local container_path="$(basename "$host_path")"
-        volumes="$volumes -v $host_path:/workspace/$container_path"
+        volumes+=(-v "$host_path:$host_path")
     done
-    # Identify the set of project directories. The same set of
-    # directories gives the same ID. The ID names both the container
-    # and its state directory.
-    local container_id="$(printf '%s\0' "${host_paths[@]}" | sort -zu | sha256sum | cut -c1-12)"
+    # The first project is where Claude Code starts, the rest are
+    # additional directories.
+    if [ ${#command[@]} -eq 0 ]; then
+        command=(claude)
+        for path in "${host_paths[@]:1}"; do
+            command+=(--add-dir "$path")
+        done
+    fi
     # Ensure the state/config directory exists.
-    local state_dir="$STATEROOT/$container_id"
-    mkdir -p "$state_dir/claude" || exit 1
-    # Record which directories the state belongs to.
-    printf '%s\n' "${host_paths[@]}" | sort -u > "$state_dir/projects"
+    mkdir -p "$STATEDIR" || exit 1
     # Build the image if it does not exist.
     $CMANAGER images -q $IMAGENAME | grep -q . || ambit_build
-    # Start the container with all project directories mounted into
-    # `/workdir`.
+    # Link all projects into `/root/workspace`, adding a numeric suffix to
+    # the names already taken, then run the command in the first one.
+    # The image itself does not necessarily contain `/root/workspace`.
+    local start='
+        n=$1; shift
+        mkdir -p /root/workspace
+        if [ "$n" -gt 0 ]; then cd "$1"; else cd /root/workspace; fi || exit 1
+        for path in "${@:1:n}"; do
+            name="/root/workspace/$(basename "$path")"
+            link="$name"
+            i=1
+            while [ -e "$link" ] && ! [ "$link" -ef "$path" ]; do
+                link="$name-$i"
+                i=$((i + 1))
+            done
+            [ -e "$link" ] || ln -s "$path" "$link"
+        done
+        shift "$n"
+        exec "$@"'
+    # `sessions` holds files named after PIDs, which are only unique
+    # within a container, so it must not be shared.
     $CMANAGER run -it --rm \
-           $volumes \
-           -v "$state_dir/claude":/root/.claude \
+           "${volumes[@]}" \
+           -v "$STATEDIR":/root/.claude \
+           --tmpfs /root/.claude/sessions \
            -e CLAUDE_CONFIG_DIR=/root/.claude \
-           --name "ambit-$container_id" \
+           --name "ambit-$$" \
            $IMAGENAME \
-           "${command[@]}"
+           bash -c "$start" ambit "${#host_paths[@]}" "${host_paths[@]}" "${command[@]}"
 }
 
 rebuild=0
